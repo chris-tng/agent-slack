@@ -134,6 +134,17 @@ export async function handleMessageList(input: {
       "message list does not support user ID targets. Use a channel name, channel ID, or message URL.",
     );
   }
+  const { cursor } = input.options;
+  const threadTs = input.options.threadTs?.trim();
+  const ts = input.options.ts?.trim();
+  if (cursor !== undefined) {
+    if (!cursor.trim()) {
+      throw new Error("--cursor must not be blank");
+    }
+    if (target.kind === "url" || threadTs || ts) {
+      throw new Error("--cursor is only supported for channel history, not threads");
+    }
+  }
   const workspaceUrl = input.ctx.effectiveWorkspaceUrl(input.options.workspace);
 
   return input.ctx.withAutoRefresh({
@@ -191,9 +202,6 @@ export async function handleMessageList(input: {
 
       const channelId = await resolveChannelId(client, target.channel);
 
-      const threadTs = input.options.threadTs?.trim();
-      const ts = input.options.ts?.trim();
-
       // No thread specifier → list recent channel messages
       if (!threadTs && !ts) {
         const includeReactions = Boolean(input.options.includeReactions);
@@ -203,9 +211,10 @@ export async function handleMessageList(input: {
           withReactions,
           withoutReactions,
         });
-        const channelMessages = await fetchChannelHistory(client, {
+        const { messages: channelMessages, ...pagination } = await fetchChannelHistory(client, {
           channelId,
           limit,
+          cursor,
           latest: input.options.latest?.trim(),
           oldest,
           includeReactions: includeReactions || hasReactionFilters,
@@ -226,13 +235,14 @@ export async function handleMessageList(input: {
                 forceRefresh: Boolean(input.options.refreshUsers),
               })
             : new Map();
-        return pruneEmpty({
+        return {
           channel_id: channelId,
+          ...pagination,
           messages: channelMessages.map((m) =>
-            toCompactMessage(m, { maxBodyChars, includeReactions, downloadedPaths }),
+            pruneEmpty(toCompactMessage(m, { maxBodyChars, includeReactions, downloadedPaths })),
           ),
-          referenced_users: toReferencedUsers(referencedUserIds, usersById),
-        }) as Record<string, unknown>;
+          ...pruneEmpty({ referenced_users: toReferencedUsers(referencedUserIds, usersById) }),
+        };
       }
 
       if (hasReactionFilters) {

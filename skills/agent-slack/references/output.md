@@ -7,6 +7,8 @@ Slack data commands print JSON to stdout. Help, update, and some authentication 
 
 `message get` returns one message and an optional thread summary. `message list` returns chronological messages; in thread mode this includes the root and all replies.
 
+Channel history pages run newest to oldest, with `messages` ordered oldest first within each page. While `has_more` is true, pass `next_cursor` to `--cursor` with unchanged query options. If a filtered page returns `next_latest` instead, replace `--latest` with that exact timestamp and omit `--cursor`. Stop and report errors or repeated continuations; never infer completion from page length.
+
 Immediate non-attachment sends return `ts` and usually a `permalink`. Attachment sends return neither; scheduled sends return `scheduled_message_id` and `post_at` instead.
 
 `canvas create` returns `canvas: { id, title?, channel_id? }`. `canvas get` returns `canvas: { id, title?, markdown }`.

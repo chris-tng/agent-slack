@@ -147,18 +147,39 @@ async function findMessageInThread(
   return undefined;
 }
 
+function historyCursor(resp: Record<string, unknown>): string | undefined {
+  const meta = resp.response_metadata;
+  const next = isRecord(meta) ? meta.next_cursor : undefined;
+  if (next != null && (typeof next !== "string" || (next !== "" && !next.trim()))) {
+    throw new Error("Invalid conversations.history next_cursor");
+  }
+  if (resp.has_more === undefined && next === undefined) {
+    throw new Error("Missing conversations.history pagination metadata");
+  }
+  if (resp.has_more !== undefined && resp.has_more !== Boolean(next)) {
+    throw new Error("Inconsistent conversations.history has_more and next_cursor");
+  }
+  return next || undefined;
+}
+
 export async function fetchChannelHistory(
   client: SlackApiClient,
   input: {
     channelId: string;
     limit?: number;
+    cursor?: string;
     latest?: string;
     oldest?: string;
     includeReactions?: boolean;
     withReactions?: string[];
     withoutReactions?: string[];
   },
-): Promise<SlackMessageSummary[]> {
+): Promise<{
+  messages: SlackMessageSummary[];
+  has_more: boolean;
+  next_cursor?: string;
+  next_latest?: string;
+}> {
   const raw = input.limit ?? 25;
   const limit = Number.isFinite(raw) ? Math.min(Math.max(raw, 1), 200) : 25;
   const out: SlackMessageSummary[] = [];
@@ -167,22 +188,29 @@ export async function fetchChannelHistory(
   const hasReactionFilters = withReactions.length > 0 || withoutReactions.length > 0;
   const pageLimit = hasReactionFilters ? 200 : limit;
 
-  let cursorLatest = input.latest;
+  let { cursor } = input;
+  const seen = hasReactionFilters ? new Set<string>() : undefined;
   for (;;) {
     const resp = await client.api("conversations.history", {
       channel: input.channelId,
       limit: pageLimit,
-      latest: cursorLatest,
+      cursor,
+      latest: input.latest,
       oldest: input.oldest,
       include_all_metadata: input.includeReactions || hasReactionFilters ? true : undefined,
     });
-    const messages = asArray(resp.messages);
-    if (messages.length === 0) {
-      break;
+    const { messages } = resp;
+    if (!Array.isArray(messages) || messages.length > pageLimit) {
+      throw new Error("Invalid conversations.history messages page");
     }
-    for (const m of messages) {
-      if (!isRecord(m)) {
-        continue;
+    const next = historyCursor(resp);
+    if (next && (next === cursor || seen?.has(next))) {
+      throw new Error("Repeated conversations.history cursor");
+    }
+    for (let index = 0; index < messages.length; index++) {
+      const m: unknown = messages[index];
+      if (!isRecord(m) || typeof m.ts !== "string" || !/^\d+\.\d{6}$/.test(m.ts)) {
+        throw new Error("Invalid conversations.history message timestamp");
       }
       if (
         hasReactionFilters &&
@@ -201,7 +229,7 @@ export async function fetchChannelHistory(
       const text = getString(m.text) ?? "";
       out.push({
         channel_id: input.channelId,
-        ts: getString(m.ts) ?? "",
+        ts: m.ts,
         thread_ts: getString(m.thread_ts),
         reply_count: getNumber(m.reply_count),
         user: getString(m.user),
@@ -213,30 +241,21 @@ export async function fetchChannelHistory(
         files: enrichedFiles,
         reactions: Array.isArray(m.reactions) ? (m.reactions as unknown[]) : undefined,
       });
-      if (out.length >= limit) {
-        break;
+      if (out.length === limit && index + 1 < messages.length) {
+        // A filtered scan can stop inside a Slack page. Its cursor would skip the tail.
+        return { messages: out.reverse(), has_more: true, next_latest: m.ts };
       }
     }
 
-    if (out.length >= limit || !hasReactionFilters) {
-      break;
+    // Slack delivers newest first, including across pages of a filtered scan.
+    if (!hasReactionFilters || !next || out.length === limit) {
+      return { messages: out.reverse(), has_more: Boolean(next), next_cursor: next };
     }
-
-    if (!resp.has_more) {
-      break;
+    if (cursor) {
+      seen?.add(cursor);
     }
-
-    const last = messages.at(-1);
-    const nextLatest = isRecord(last) ? getString(last.ts) : undefined;
-    if (!nextLatest || nextLatest === cursorLatest) {
-      break;
-    }
-    cursorLatest = nextLatest;
+    cursor = next;
   }
-
-  // conversations.history returns newest-first; normalize to chronological.
-  out.sort((a, b) => Number.parseFloat(a.ts) - Number.parseFloat(b.ts));
-  return out;
 }
 
 export function passesReactionNameFilters(

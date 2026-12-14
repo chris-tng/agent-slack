@@ -439,7 +439,8 @@ When to use which:
 
 - Use `get` to check a single message or see if there's a thread worth expanding
 - Use `list` to read an entire thread conversation
-- Use `list` on a channel (without `--thread-ts`) to browse recent channel messages
+- Use `list` on a channel to read one page, oldest first. While `has_more` is true, repeat with `--cursor "$next_cursor"` and the same channel, time bounds, filters and limit. Even a short or empty page can have a cursor.
+- If a reaction filter reaches its limit partway through a page, use `--latest "$next_latest"` **instead of** `--cursor` to resume before the last match. Stop on errors or repeated continuations; don't treat partial results as complete.
 - Use `list` with `--with-reaction` / `--without-reaction` plus `--oldest` to filter channel history by reaction markers
 
 ### Files (snippets/images/attachments)

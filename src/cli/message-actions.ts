@@ -44,6 +44,7 @@ export type MessageCommandOptions = {
   ts?: string;
   threadTs?: string;
   limit?: string;
+  cursor?: string;
   oldest?: string;
   latest?: string;
   withReaction?: string[];
