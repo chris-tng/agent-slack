@@ -7,7 +7,7 @@ import { getAppDir } from "./app-dir.ts";
 import { readJsonFile, writeJsonFile } from "./fs.ts";
 import { getPackageVersion } from "./version.ts";
 
-const REPO = "stablyai/agent-slack";
+const REPO = "chris-tng/agent-slack";
 const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 type UpdateCheckCache = {
@@ -21,7 +21,7 @@ type GitHubRelease = {
 };
 
 function getCachePath(): string {
-  return join(getAppDir(), "update-check.json");
+  return join(getAppDir(), "update-check-chris-tng.json");
 }
 
 /**
@@ -107,64 +107,16 @@ export async function checkForUpdate(force = false): Promise<{
   };
 }
 
-export type InstallMethod = "binary" | "npm" | "bun";
-
-/**
- * Detect how agent-slack was installed so we can use the right update strategy.
- *
- * - "npm"    → running via Node.js (npm install -g agent-slack)
- * - "bun"    → running via Bun runtime (bun install -g agent-slack / bunx)
- * - "binary" → standalone compiled binary (GitHub release)
- */
-export function detectInstallMethod(): InstallMethod {
-  // Running under Bun runtime (bun install -g, bunx, bun run, etc.)
-  // Note: compiled bun binaries also have process.versions.bun set,
-  // so we check that the executable is actually the bun runtime itself.
-  if (process.versions.bun && basename(process.execPath) === "bun") {
-    return "bun";
-  }
-
-  // Running under Node.js (npm install -g, npx, etc.)
-  const execName = basename(process.execPath);
-  if (["node", "nodejs", "node.exe"].includes(execName) || process.env.npm_execpath) {
-    return "npm";
-  }
-
-  // Standalone compiled binary
-  return "binary";
+export function detectInstallMethod(): "source" | "binary" {
+  // Never replace the interpreter when running a checkout under Bun or Node.
+  const exe = basename(process.execPath).replace(/\.exe$/i, "");
+  return process.versions.bun && exe !== "bun" && exe !== "bun-debug" ? "binary" : "source";
 }
 
-/**
- * Return the shell command a user should run to update, based on install method.
- */
-export function getUpdateCommand(method?: InstallMethod): string {
-  const m = method ?? detectInstallMethod();
-  switch (m) {
-    case "npm":
-      return "npm install -g agent-slack@latest";
-    case "bun":
-      return "bun install -g agent-slack@latest";
-    case "binary":
-      return "agent-slack update";
-  }
-}
-
-/**
- * Update via a package manager (npm or bun).
- * Spawns the package manager synchronously and returns the result.
- */
-export function performPackageManagerUpdate(method: "npm" | "bun"): {
-  success: boolean;
-  message: string;
-} {
-  const cmd = getUpdateCommand(method);
-  try {
-    execSync(cmd, { stdio: ["inherit", "pipe", "inherit"] });
-    return { success: true, message: `Updated agent-slack via: ${cmd}` };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return { success: false, message: `Failed to run "${cmd}": ${msg}` };
-  }
+export function getUpdateCommand(method = detectInstallMethod()): string {
+  return method === "binary"
+    ? "agent-slack update"
+    : `Update your checkout of https://github.com/${REPO} and rebuild with Bun`;
 }
 
 function detectPlatformAsset(): string {
@@ -279,15 +231,14 @@ export async function performUpdate(
  * Disable with AGENT_SLACK_NO_UPDATE_CHECK=1.
  */
 export async function backgroundUpdateCheck(): Promise<void> {
-  if (process.env.AGENT_SLACK_NO_UPDATE_CHECK === "1") {
+  if (process.env.AGENT_SLACK_NO_UPDATE_CHECK === "1" || detectInstallMethod() === "source") {
     return;
   }
   try {
     const result = await checkForUpdate();
     if (result?.update_available) {
-      const cmd = getUpdateCommand();
       process.stderr.write(
-        `\nUpdate available: ${result.current} → ${result.latest}. Run "${cmd}" to upgrade.\n`,
+        `\nUpdate available: ${result.current} → ${result.latest}. ${getUpdateCommand()}\n`,
       );
     }
   } catch {

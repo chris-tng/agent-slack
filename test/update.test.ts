@@ -1,5 +1,24 @@
 import { describe, expect, test } from "bun:test";
-import { compareSemver } from "../src/lib/update.ts";
+import { compareSemver, fetchLatestVersion, getUpdateCommand } from "../src/lib/update.ts";
+
+test("a fork without releases never falls back to another distribution", async () => {
+  const original = globalThis.fetch;
+  const requests: string[] = [];
+  try {
+    globalThis.fetch = (async (url: string) => {
+      requests.push(String(url));
+      return new Response(null, { status: 404 });
+    }) as unknown as typeof fetch;
+    expect(await fetchLatestVersion()).toBeNull();
+    expect(requests).toEqual([
+      "https://api.github.com/repos/chris-tng/agent-slack/releases/latest",
+    ]);
+    expect(getUpdateCommand("source")).toContain("https://github.com/chris-tng/agent-slack");
+    expect(getUpdateCommand("binary")).toBe("agent-slack update");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
 
 describe("compareSemver", () => {
   test("equal versions return 0", () => {

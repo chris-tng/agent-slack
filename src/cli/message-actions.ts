@@ -39,6 +39,7 @@ function loadBlocksFromPath(path: string): unknown[] {
 }
 
 export type MessageCommandOptions = {
+  raw?: boolean;
   maxBodyChars: string;
   workspace?: string;
   ts?: string;

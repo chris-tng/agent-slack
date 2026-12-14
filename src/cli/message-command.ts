@@ -37,6 +37,7 @@ export function registerMessageCommand(input: { program: Command; ctx: CliContex
       "Max content characters to include (default 8000, -1 for unlimited)",
       "8000",
     )
+    .option("--raw", "Original Slack messages and file metadata; no clipping or downloads")
     .option("--include-reactions", "Include reactions + reacting users")
     .option("--resolve-users", "Resolve user IDs to user profiles")
     .option(
@@ -88,6 +89,7 @@ export function registerMessageCommand(input: { program: Command; ctx: CliContex
       "Max content characters to include (default 8000, -1 for unlimited)",
       "8000",
     )
+    .option("--raw", "Original Slack messages and file metadata; no clipping or downloads")
     .option("--include-reactions", "Include reactions + reacting users")
     .option("--resolve-users", "Resolve user IDs to user profiles")
     .option(

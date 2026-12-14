@@ -40,6 +40,14 @@ export async function fetchMessage(
   client: SlackApiClient,
   input: { ref: SlackMessageRef; includeReactions?: boolean },
 ): Promise<SlackMessageSummary> {
+  const msg = await fetchRawMessage(client, input);
+  return summarizeMessage(client, { channelId: input.ref.channel_id, msg });
+}
+
+export async function fetchRawMessage(
+  client: SlackApiClient,
+  input: { ref: SlackMessageRef; includeReactions?: boolean },
+): Promise<Record<string, unknown>> {
   const history = await client.api("conversations.history", {
     channel: input.ref.channel_id,
     latest: input.ref.message_ts,
@@ -85,19 +93,25 @@ export async function fetchMessage(
   if (!msg) {
     throw new Error("Message not found (no access or wrong URL)");
   }
+  return msg;
+}
 
+export async function summarizeMessage(
+  client: SlackApiClient,
+  { channelId, msg }: { channelId: string; msg: Record<string, unknown> },
+): Promise<SlackMessageSummary> {
   const files = asArray(msg.files)
     .map((f) => toSlackFileSummary(f))
     .filter((f): f is SlackFileSummary => f !== null);
   const enrichedFiles = files.length > 0 ? await enrichFiles(client, files) : undefined;
 
   const text = getString(msg.text) ?? "";
-  const ts = getString(msg.ts) ?? input.ref.message_ts;
+  const ts = getString(msg.ts) ?? "";
   const blocks = Array.isArray(msg.blocks) ? (msg.blocks as unknown[]) : undefined;
   const attachments = Array.isArray(msg.attachments) ? (msg.attachments as unknown[]) : undefined;
   const reactions = Array.isArray(msg.reactions) ? (msg.reactions as unknown[]) : undefined;
   return {
-    channel_id: input.ref.channel_id,
+    channel_id: channelId,
     ts,
     thread_ts: getString(msg.thread_ts),
     reply_count: getNumber(msg.reply_count),
@@ -175,14 +189,14 @@ export async function fetchChannelHistory(
     withoutReactions?: string[];
   },
 ): Promise<{
-  messages: SlackMessageSummary[];
+  messages: Record<string, unknown>[];
   has_more: boolean;
   next_cursor?: string;
   next_latest?: string;
 }> {
   const raw = input.limit ?? 25;
   const limit = Number.isFinite(raw) ? Math.min(Math.max(raw, 1), 200) : 25;
-  const out: SlackMessageSummary[] = [];
+  const out: Record<string, unknown>[] = [];
   const withReactions = input.withReactions ?? [];
   const withoutReactions = input.withoutReactions ?? [];
   const hasReactionFilters = withReactions.length > 0 || withoutReactions.length > 0;
@@ -221,26 +235,7 @@ export async function fetchChannelHistory(
       ) {
         continue;
       }
-      const files = asArray(m.files)
-        .map((f) => toSlackFileSummary(f))
-        .filter((f): f is SlackFileSummary => f !== null);
-      const enrichedFiles = files.length > 0 ? await enrichFiles(client, files) : undefined;
-
-      const text = getString(m.text) ?? "";
-      out.push({
-        channel_id: input.channelId,
-        ts: m.ts,
-        thread_ts: getString(m.thread_ts),
-        reply_count: getNumber(m.reply_count),
-        user: getString(m.user),
-        bot_id: getString(m.bot_id),
-        text,
-        markdown: slackMrkdwnToMarkdown(text),
-        blocks: Array.isArray(m.blocks) ? (m.blocks as unknown[]) : undefined,
-        attachments: Array.isArray(m.attachments) ? (m.attachments as unknown[]) : undefined,
-        files: enrichedFiles,
-        reactions: Array.isArray(m.reactions) ? (m.reactions as unknown[]) : undefined,
-      });
+      out.push(m);
       if (out.length === limit && index + 1 < messages.length) {
         // A filtered scan can stop inside a Slack page. Its cursor would skip the tail.
         return { messages: out.reverse(), has_more: true, next_latest: m.ts };
@@ -286,8 +281,8 @@ export function passesReactionNameFilters(
 export async function fetchThread(
   client: SlackApiClient,
   input: { channelId: string; threadTs: string; includeReactions?: boolean },
-): Promise<SlackMessageSummary[]> {
-  const out: SlackMessageSummary[] = [];
+): Promise<Record<string, unknown>[]> {
+  const out: Record<string, unknown>[] = [];
   let cursor: string | undefined;
 
   for (;;) {
@@ -303,26 +298,7 @@ export async function fetchThread(
       if (!isRecord(m)) {
         continue;
       }
-      const files = asArray(m.files)
-        .map((f) => toSlackFileSummary(f))
-        .filter((f): f is SlackFileSummary => f !== null);
-      const enrichedFiles = files.length > 0 ? await enrichFiles(client, files) : undefined;
-
-      const text = getString(m.text) ?? "";
-      out.push({
-        channel_id: input.channelId,
-        ts: getString(m.ts) ?? "",
-        thread_ts: getString(m.thread_ts),
-        reply_count: getNumber(m.reply_count),
-        user: getString(m.user),
-        bot_id: getString(m.bot_id),
-        text,
-        markdown: slackMrkdwnToMarkdown(text),
-        blocks: Array.isArray(m.blocks) ? (m.blocks as unknown[]) : undefined,
-        attachments: Array.isArray(m.attachments) ? (m.attachments as unknown[]) : undefined,
-        files: enrichedFiles,
-        reactions: Array.isArray(m.reactions) ? (m.reactions as unknown[]) : undefined,
-      });
+      out.push(m);
     }
     const meta = isRecord(resp.response_metadata) ? resp.response_metadata : null;
     const next = meta ? getString(meta.next_cursor) : undefined;
@@ -333,7 +309,7 @@ export async function fetchThread(
   }
 
   // Slack returns newest-first for some methods; normalize to chronological.
-  out.sort((a, b) => Number.parseFloat(a.ts) - Number.parseFloat(b.ts));
+  out.sort((a, b) => Number(a.ts) - Number(b.ts));
   return out;
 }
 

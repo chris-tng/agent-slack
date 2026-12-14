@@ -3,7 +3,6 @@ import {
   checkForUpdate,
   detectInstallMethod,
   getUpdateCommand,
-  performPackageManagerUpdate,
   performUpdate,
 } from "../lib/update.ts";
 import { pruneEmpty } from "../lib/compact-json.ts";
@@ -11,7 +10,7 @@ import { pruneEmpty } from "../lib/compact-json.ts";
 export function registerUpdateCommand(input: { program: Command }): void {
   input.program
     .command("update")
-    .description("Update agent-slack to the latest version")
+    .description("Update a standalone binary from chris-tng/agent-slack releases")
     .option("--check", "Only check for updates (don't install)")
     .action(async (...args) => {
       const [options] = args as [{ check?: boolean }];
@@ -21,7 +20,7 @@ export function registerUpdateCommand(input: { program: Command }): void {
         const result = await checkForUpdate(true);
 
         if (!result) {
-          console.error("Could not check for updates. Check your network connection.");
+          console.error("No fork release found or GitHub could not be reached.");
           process.exitCode = 1;
           return;
         }
@@ -43,7 +42,9 @@ export function registerUpdateCommand(input: { program: Command }): void {
               pruneEmpty({
                 ...result,
                 install_method: method,
-                update_command: getUpdateCommand(method),
+                ...(method === "binary"
+                  ? { update_command: getUpdateCommand(method) }
+                  : { update_instructions: getUpdateCommand(method) }),
                 status: "update_available",
               }),
               null,
@@ -53,15 +54,13 @@ export function registerUpdateCommand(input: { program: Command }): void {
           return;
         }
 
-        process.stderr.write(`Updating agent-slack ${result.current} → ${result.latest}...\n`);
-
-        let outcome: { success: boolean; message: string };
-        if (method === "npm" || method === "bun") {
-          process.stderr.write(`Detected install method: ${method}\n`);
-          outcome = performPackageManagerUpdate(method);
-        } else {
-          outcome = await performUpdate(result.latest);
+        if (method === "source") {
+          console.error(getUpdateCommand(method));
+          process.exitCode = 1;
+          return;
         }
+        process.stderr.write(`Updating agent-slack ${result.current} → ${result.latest}...\n`);
+        const outcome = await performUpdate(result.latest);
 
         if (!outcome.success) {
           console.error(outcome.message);

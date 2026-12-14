@@ -11,7 +11,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      id-token: write # npm provenance
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -22,17 +21,14 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           if [[ "$TAG" == *"-rc."* ]]; then
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
-            echo "npm_tag=rc" >> "$GITHUB_OUTPUT"
           else
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
-            echo "npm_tag=latest" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version-file: package.json
-          registry-url: "https://registry.npmjs.org"
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -72,11 +68,3 @@ jobs:
             release/checksums-sha256.txt
           generate_release_notes: true
           prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
-
-      - name: Build for npm
-        run: bun run build:npm
-
-      - name: Publish to npm
-        run: npm publish --provenance --access public --tag ${{ steps.meta.outputs.npm_tag }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

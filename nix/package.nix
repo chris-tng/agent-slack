@@ -1,6 +1,9 @@
 {lib, fetchurl, stdenvNoCC}:
 let
-  sources = builtins.fromJSON (builtins.readFile ./sources.json);
+  pins = builtins.fromJSON (builtins.readFile ./sources.json);
+  sources = if pins.version == null
+    then throw "agent-slack: no fork release pinned; build from source with Bun until the first release"
+    else pins;
 
   assetBySystem = {
     aarch64-darwin = "agent-slack-darwin-arm64";
@@ -24,7 +27,7 @@ in
     inherit (sources) version;
 
     src = fetchurl {
-      url = "https://github.com/stablyai/agent-slack/releases/download/v${sources.version}/${asset}";
+      url = "https://github.com/chris-tng/agent-slack/releases/download/v${sources.version}/${asset}";
       inherit hash;
     };
 
@@ -38,7 +41,7 @@ in
 
     meta = {
       description = "Slack automation CLI for AI agents";
-      homepage = "https://github.com/stablyai/agent-slack";
+      homepage = "https://github.com/chris-tng/agent-slack";
       license = lib.licenses.mit;
       platforms = builtins.attrNames assetBySystem;
       mainProgram = "agent-slack";

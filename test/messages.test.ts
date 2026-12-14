@@ -87,6 +87,80 @@ describe("channel history", () => {
     }
   });
 
+  test("raw reads preserve Slack fields and pagination without file lookups or rendering", async () => {
+    const post = {
+      ts: stamp(1),
+      text: `Critical <@U12345678> ${"a".repeat(8100)}`,
+      blocks: [{ type: "section", text: { type: "plain_text", text: "Service down" } }],
+      attachments: [{ color: "danger", fields: [{ title: "Alert", value: null }] }],
+      files: [{ id: "F12345678", size: 0, empty: [], extra: { preview: "" } }],
+    };
+    const reply = { ts: stamp(2), thread_ts: stamp(1), text: "", files: post.files };
+    const ctx = createCliContext();
+    const calls: string[] = [];
+    const client = {
+      async api(method: string) {
+        calls.push(method);
+        if (method === "conversations.replies") {
+          return { messages: [post, reply] };
+        }
+        if (method === "conversations.info") {
+          return { channel: { name: "alerts" } };
+        }
+        if (method === "search.messages") {
+          return { messages: { matches: [{ channel: { id: channelId } }] } };
+        }
+        return { messages: [post], has_more: true, response_metadata: { next_cursor: "older" } };
+      },
+    };
+    ctx.assertWorkspaceSpecifiedForChannelNames = async () => {};
+    ctx.getClientForWorkspace = async () => ({
+      client: client as never,
+      auth: { auth_type: "standard", token: "fixture" },
+      workspace_url: "https://example.slack.com",
+    });
+    const { log } = console;
+    const { exitCode } = process;
+    async function read(...args: string[]) {
+      const program = new Command().exitOverride();
+      registerMessageCommand({ program, ctx });
+      let output = "";
+      console.log = (line: string) => {
+        output = line;
+      };
+      await program.parseAsync(["message", ...args, "--raw", "--max-body-chars", "1"], {
+        from: "user",
+      });
+      return JSON.parse(output);
+    }
+    try {
+      expect(await read("list", "#alerts")).toEqual({
+        workspace_url: "https://example.slack.com",
+        channel_id: channelId,
+        channel_name: "alerts",
+        messages: [post],
+        has_more: true,
+        next_cursor: "older",
+      });
+      expect((await read("get", channelId, "--ts", stamp(1))).message).toEqual(post);
+      expect((await read("list", channelId, "--thread-ts", stamp(1))).messages).toEqual([
+        post,
+        reply,
+      ]);
+      expect(calls).not.toContain("files.info");
+      await expect(
+        handleMessageList({
+          ctx,
+          targetInput: "#other",
+          options: { raw: true, maxBodyChars: "8000" },
+        }),
+      ).rejects.toThrow("could not be verified");
+    } finally {
+      console.log = log;
+      process.exitCode = exitCode;
+    }
+  });
+
   test("a continuation, not page length, determines completion", async () => {
     for (const messages of [[], [{ ts: stamp(1) }]]) {
       const client = {

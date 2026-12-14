@@ -11,23 +11,17 @@ Guiding principle:
 
 ## Getting started
 
-Install via Bun (recommended):
+Build this fork with Bun. The unscoped npm package is a different distribution.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/stablyai/agent-slack/main/install.sh | sh
+git clone -b fix/channel-history-pagination https://github.com/chris-tng/agent-slack.git
+cd agent-slack
+bun install --frozen-lockfile
+bun build --compile src/index.ts --outfile ./agent-slack
+./agent-slack message list --help
 ```
 
-OR npm global install (requires Node >= 22.5):
-
-```bash
-npm i -g agent-slack
-```
-
-OR run via Nix flake:
-
-```bash
-nix run github:stablyai/agent-slack
-```
+For development, run `bun src/index.ts` directly. To update a checkout, pull the fork branch and rebuild. `install.sh` and binary self-updates use only [this fork's releases](https://github.com/chris-tng/agent-slack/releases) by default. Until the first release, use the source build. Nix also needs release checksums pinned by `scripts/update-nix-sources.sh`.
 
 ## At a glance
 
@@ -48,7 +42,7 @@ Treat the installed CLI's `agent-slack --help` and `agent-slack <command> --help
 **Install via [skills.sh](https://skills.sh)** (recommended):
 
 ```bash
-npx skills add stablyai/agent-slack
+npx skills add . --skill agent-slack
 ```
 
 <details>
@@ -64,7 +58,7 @@ bash ./scripts/install-skill.sh
 
 ```text
 agent-slack
-├── update                         # self-update (detects npm/bun/binary)
+├── update                         # self-update standalone binaries from fork releases
 ├── auth
 │   ├── whoami
 │   ├── test
@@ -434,6 +428,8 @@ Notes:
   ]
 }
 ```
+
+For lossless reads, use `agent-slack message list "#general" --limit 10 --raw` or `message get TARGET --raw`. The `messages` array or `message` object contains the original Slack fields, including empty values, fallback `text`, `blocks`, `attachments` and `files`. Raw mode bypasses rendering, clipping, profile resolution, thread summaries and file downloads. Channel history retains its pagination fields. Keep this output private: file metadata can contain private URLs.
 
 When to use which:
 

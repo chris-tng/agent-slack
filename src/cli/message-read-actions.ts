@@ -1,13 +1,15 @@
 import type { CliContext } from "./context.ts";
 import {
-  fetchMessage,
+  fetchRawMessage,
   fetchThread,
   fetchChannelHistory,
+  summarizeMessage,
   toCompactMessage,
 } from "../slack/messages.ts";
 import { pruneEmpty } from "../lib/compact-json.ts";
+import { getString } from "../lib/object-type-guards.ts";
 import { parseMsgTarget } from "./targets.ts";
-import { resolveChannelId } from "../slack/channels.ts";
+import { normalizeChannelInput, resolveChannelId, resolveChannelName } from "../slack/channels.ts";
 import { downloadMessageFiles } from "./message-file-downloads.ts";
 import { warnOnTruncatedSlackUrl } from "./message-url-warning.ts";
 import { getThreadSummary, toThreadListMessage } from "./message-thread-info.ts";
@@ -23,274 +25,167 @@ import {
   toReferencedUsers,
 } from "../slack/user-cache.ts";
 
-export async function handleMessageGet(input: {
-  ctx: CliContext;
-  targetInput: string;
-  options: MessageCommandOptions;
-}): Promise<Record<string, unknown>> {
-  const target = parseMsgTarget(input.targetInput);
-  if (target.kind === "user") {
-    throw new Error(
-      "message get does not support user ID targets. Use a channel name, channel ID, or message URL.",
-    );
-  }
-  const workspaceUrl = input.ctx.effectiveWorkspaceUrl(input.options.workspace);
+type ReadInput = { ctx: CliContext; targetInput: string; options: MessageCommandOptions };
 
-  return input.ctx.withAutoRefresh({
-    workspaceUrl: target.kind === "url" ? target.ref.workspace_url : workspaceUrl,
-    work: async () => {
-      if (target.kind === "url") {
-        const { ref } = target;
-        warnOnTruncatedSlackUrl(ref);
-        const { client, auth } = await input.ctx.getClientForWorkspace(ref.workspace_url);
-        const includeReactions = Boolean(input.options.includeReactions);
-        const msg = await fetchMessage(client, { ref, includeReactions });
-        const thread = await getThreadSummary(client, { channelId: ref.channel_id, msg });
-        const downloadedPaths = await downloadMessageFiles({ auth, messages: [msg] });
-        const maxBodyChars = Number.parseInt(input.options.maxBodyChars, 10);
-        const referencedUserIds = collectReferencedUserIds([msg], {
-          includeReactions,
-        });
-        const usersById =
-          input.options.resolveUsers || input.options.refreshUsers
-            ? await resolveUsersById({
-                client,
-                workspaceUrl: ref.workspace_url,
-                userIds: referencedUserIds,
-                forceRefresh: Boolean(input.options.refreshUsers),
-              })
-            : new Map();
-        const message = toCompactMessage(msg, {
-          maxBodyChars,
-          includeReactions,
-          downloadedPaths,
-        });
-        return pruneEmpty({
-          message,
-          thread,
-          referenced_users: toReferencedUsers(referencedUserIds, usersById),
-        }) as Record<string, unknown>;
-      }
-
-      const ts = input.options.ts?.trim();
-      if (!ts) {
-        throw new Error('When targeting a channel, you must pass --ts "<seconds>.<micros>"');
-      }
-
-      await input.ctx.assertWorkspaceSpecifiedForChannelNames({
-        workspaceUrl,
-        channels: [target.channel],
-      });
-
-      const includeReactions = Boolean(input.options.includeReactions);
-      const { client, auth, workspace_url } = await input.ctx.getClientForWorkspace(workspaceUrl);
-      const channelId = await resolveChannelId(client, target.channel);
-      const ref = {
-        workspace_url: workspace_url ?? workspaceUrl ?? "",
-        channel_id: channelId,
-        message_ts: ts,
-        thread_ts_hint: input.options.threadTs?.trim() || undefined,
-        raw: input.targetInput,
-      };
-
-      const msg = await fetchMessage(client, { ref, includeReactions });
-      const thread = await getThreadSummary(client, { channelId, msg });
-      const downloadedPaths = await downloadMessageFiles({ auth, messages: [msg] });
-      const maxBodyChars = Number.parseInt(input.options.maxBodyChars, 10);
-      const referencedUserIds = collectReferencedUserIds([msg], {
-        includeReactions,
-      });
-      const usersById =
-        input.options.resolveUsers || input.options.refreshUsers
-          ? await resolveUsersById({
-              client,
-              workspaceUrl: ref.workspace_url,
-              userIds: referencedUserIds,
-              forceRefresh: Boolean(input.options.refreshUsers),
-            })
-          : new Map();
-      const message = toCompactMessage(msg, {
-        maxBodyChars,
-        includeReactions,
-        downloadedPaths,
-      });
-      return pruneEmpty({
-        message,
-        thread,
-        referenced_users: toReferencedUsers(referencedUserIds, usersById),
-      }) as Record<string, unknown>;
-    },
-  });
+export function handleMessageGet(input: ReadInput) {
+  return readMessages(input, "get");
 }
 
-export async function handleMessageList(input: {
-  ctx: CliContext;
-  targetInput: string;
-  options: MessageCommandOptions;
-}): Promise<Record<string, unknown>> {
-  const target = parseMsgTarget(input.targetInput);
+export function handleMessageList(input: ReadInput) {
+  return readMessages(input, "list");
+}
+
+async function readMessages(
+  { ctx, targetInput, options }: ReadInput,
+  mode: "get" | "list",
+): Promise<Record<string, unknown>> {
+  const target = parseMsgTarget(targetInput);
   if (target.kind === "user") {
     throw new Error(
-      "message list does not support user ID targets. Use a channel name, channel ID, or message URL.",
+      `message ${mode} does not support user ID targets. Use a channel name, channel ID, or message URL.`,
     );
   }
-  const { cursor } = input.options;
-  const threadTs = input.options.threadTs?.trim();
-  const ts = input.options.ts?.trim();
+  const urlRef = target.kind === "url" ? target.ref : undefined;
+  const workspaceUrl = urlRef?.workspace_url ?? ctx.effectiveWorkspaceUrl(options.workspace);
+  const ts = urlRef?.message_ts ?? options.ts?.trim();
+  const threadTs = options.threadTs?.trim();
+  const history = mode === "list" && !ts && !threadTs;
+  const { cursor } = options;
+  if (mode === "get" && !ts) {
+    throw new Error('When targeting a channel, you must pass --ts "<seconds>.<micros>"');
+  }
   if (cursor !== undefined) {
     if (!cursor.trim()) {
       throw new Error("--cursor must not be blank");
     }
-    if (target.kind === "url" || threadTs || ts) {
+    if (!history) {
       throw new Error("--cursor is only supported for channel history, not threads");
     }
   }
-  const workspaceUrl = input.ctx.effectiveWorkspaceUrl(input.options.workspace);
-
-  return input.ctx.withAutoRefresh({
-    workspaceUrl: target.kind === "url" ? target.ref.workspace_url : workspaceUrl,
+  const withReactions = parseReactionFilters(options.withReaction);
+  const withoutReactions = parseReactionFilters(options.withoutReaction);
+  const hasReactionFilters = withReactions.length > 0 || withoutReactions.length > 0;
+  if (!history && hasReactionFilters) {
+    throw new Error("Reaction filters are only supported for channel history mode (not threads)");
+  }
+  if (urlRef) {
+    warnOnTruncatedSlackUrl(urlRef);
+  }
+  return ctx.withAutoRefresh({
+    workspaceUrl,
     work: async () => {
-      const withReactions = parseReactionFilters(input.options.withReaction);
-      const withoutReactions = parseReactionFilters(input.options.withoutReaction);
-      const hasReactionFilters = withReactions.length > 0 || withoutReactions.length > 0;
-
-      if (target.kind === "url") {
-        if (hasReactionFilters) {
-          throw new Error(
-            "Reaction filters are only supported for channel history mode (not message URL thread mode)",
-          );
-        }
-        const { ref } = target;
-        warnOnTruncatedSlackUrl(ref);
-        const { client, auth } = await input.ctx.getClientForWorkspace(ref.workspace_url);
-        const includeReactions = Boolean(input.options.includeReactions);
-        const msg = await fetchMessage(client, { ref, includeReactions });
-        const rootTs = msg.thread_ts ?? msg.ts;
-        const threadMessages = await fetchThread(client, {
-          channelId: ref.channel_id,
-          threadTs: rootTs,
-          includeReactions,
+      if (target.kind !== "url") {
+        await ctx.assertWorkspaceSpecifiedForChannelNames({
+          workspaceUrl,
+          channels: [target.channel],
         });
-        const downloadedPaths = await downloadMessageFiles({ auth, messages: threadMessages });
-        const maxBodyChars = Number.parseInt(input.options.maxBodyChars, 10);
-        const referencedUserIds = collectReferencedUserIds(threadMessages, {
-          includeReactions,
-        });
-        const usersById =
-          input.options.resolveUsers || input.options.refreshUsers
-            ? await resolveUsersById({
-                client,
-                workspaceUrl: ref.workspace_url,
-                userIds: referencedUserIds,
-                forceRefresh: Boolean(input.options.refreshUsers),
-              })
-            : new Map();
-        return pruneEmpty({
-          messages: threadMessages
-            .map((m) => toCompactMessage(m, { maxBodyChars, includeReactions, downloadedPaths }))
-            .map(toThreadListMessage),
-          referenced_users: toReferencedUsers(referencedUserIds, usersById),
-        }) as Record<string, unknown>;
       }
-
-      const { client, auth, workspace_url } = await input.ctx.getClientForWorkspace(workspaceUrl);
-
-      await input.ctx.assertWorkspaceSpecifiedForChannelNames({
-        workspaceUrl,
-        channels: [target.channel],
-      });
-
-      const channelId = await resolveChannelId(client, target.channel);
-
-      // No thread specifier → list recent channel messages
-      if (!threadTs && !ts) {
-        const includeReactions = Boolean(input.options.includeReactions);
-        const limit = parseLimit(input.options.limit);
-        const oldest = requireOldestWhenReactionFiltersUsed({
-          oldest: input.options.oldest,
-          withReactions,
-          withoutReactions,
-        });
-        const { messages: channelMessages, ...pagination } = await fetchChannelHistory(client, {
+      const { client, auth, workspace_url } = await ctx.getClientForWorkspace(workspaceUrl);
+      const channelId =
+        target.kind === "url"
+          ? target.ref.channel_id
+          : await resolveChannelId(client, target.channel);
+      const includeReactions = Boolean(options.includeReactions);
+      const envelope = { workspace_url, channel_id: channelId };
+      let rows: Record<string, unknown>[];
+      let pagination = {};
+      if (history) {
+        let channelName: string | undefined;
+        if (
+          options.raw &&
+          target.kind !== "url" &&
+          normalizeChannelInput(target.channel).kind === "name"
+        ) {
+          channelName = await resolveChannelName(client, channelId);
+          if (channelName !== normalizeChannelInput(target.channel).value) {
+            throw new Error("Channel name could not be verified");
+          }
+        }
+        const { messages, ...page } = await fetchChannelHistory(client, {
           channelId,
-          limit,
+          limit: parseLimit(options.limit),
           cursor,
-          latest: input.options.latest?.trim(),
-          oldest,
+          latest: options.latest?.trim(),
+          oldest: requireOldestWhenReactionFiltersUsed({
+            oldest: options.oldest,
+            withReactions,
+            withoutReactions,
+          }),
           includeReactions: includeReactions || hasReactionFilters,
           withReactions,
           withoutReactions,
         });
-        const downloadedPaths = await downloadMessageFiles({ auth, messages: channelMessages });
-        const maxBodyChars = Number.parseInt(input.options.maxBodyChars, 10);
-        const referencedUserIds = collectReferencedUserIds(channelMessages, {
-          includeReactions,
-        });
-        const usersById =
-          input.options.resolveUsers || input.options.refreshUsers
-            ? await resolveUsersById({
-                client,
-                workspaceUrl: workspace_url ?? workspaceUrl ?? "",
-                userIds: referencedUserIds,
-                forceRefresh: Boolean(input.options.refreshUsers),
-              })
-            : new Map();
-        return {
-          channel_id: channelId,
-          ...pagination,
-          messages: channelMessages.map((m) =>
-            pruneEmpty(toCompactMessage(m, { maxBodyChars, includeReactions, downloadedPaths })),
-          ),
-          ...pruneEmpty({ referenced_users: toReferencedUsers(referencedUserIds, usersById) }),
-        };
+        if (options.raw) {
+          return { ...envelope, channel_name: channelName, ...page, messages };
+        }
+        rows = messages;
+        pagination = page;
+      } else {
+        const getMessage = () =>
+          fetchRawMessage(client, {
+            ref: urlRef ?? {
+              workspace_url: workspace_url ?? workspaceUrl ?? "",
+              channel_id: channelId,
+              message_ts: ts!,
+              thread_ts_hint: threadTs || undefined,
+              raw: targetInput,
+            },
+            includeReactions,
+          });
+        if (mode === "get") {
+          const message = await getMessage();
+          if (options.raw) {
+            return { ...envelope, message };
+          }
+          rows = [message];
+        } else {
+          let rootTs = threadTs;
+          if (urlRef || !rootTs) {
+            const message = await getMessage();
+            rootTs = getString(message.thread_ts) ?? ts!;
+          }
+          rows = await fetchThread(client, { channelId, threadTs: rootTs, includeReactions });
+          if (options.raw) {
+            return { ...envelope, messages: rows };
+          }
+        }
       }
 
-      if (hasReactionFilters) {
-        throw new Error(
-          "Reaction filters are only supported for channel history mode (without --thread-ts/--ts)",
-        );
+      const messages = [];
+      for (const row of rows) {
+        messages.push(await summarizeMessage(client, { channelId, msg: row }));
       }
-
-      const rootTs =
-        threadTs ??
-        (await (async () => {
-          const ref = {
-            workspace_url: workspace_url ?? workspaceUrl ?? "",
-            channel_id: channelId,
-            message_ts: ts!,
-            raw: input.targetInput,
-          };
-          const includeReactions = Boolean(input.options.includeReactions);
-          const msg = await fetchMessage(client, { ref, includeReactions });
-          return msg.thread_ts ?? msg.ts;
-        })());
-
-      const includeReactions = Boolean(input.options.includeReactions);
-      const threadMessages = await fetchThread(client, {
-        channelId,
-        threadTs: rootTs,
-        includeReactions,
-      });
-      const downloadedPaths = await downloadMessageFiles({ auth, messages: threadMessages });
-      const maxBodyChars = Number.parseInt(input.options.maxBodyChars, 10);
-      const referencedUserIds = collectReferencedUserIds(threadMessages, {
-        includeReactions,
-      });
+      const thread =
+        mode === "get" ? await getThreadSummary(client, { channelId, msg: messages[0]! }) : null;
+      const downloadedPaths = await downloadMessageFiles({ auth, messages });
+      const maxBodyChars = Number.parseInt(options.maxBodyChars, 10);
+      const referencedUserIds = collectReferencedUserIds(messages, { includeReactions });
       const usersById =
-        input.options.resolveUsers || input.options.refreshUsers
+        options.resolveUsers || options.refreshUsers
           ? await resolveUsersById({
               client,
               workspaceUrl: workspace_url ?? workspaceUrl ?? "",
               userIds: referencedUserIds,
-              forceRefresh: Boolean(input.options.refreshUsers),
+              forceRefresh: Boolean(options.refreshUsers),
             })
           : new Map();
-      return pruneEmpty({
-        messages: threadMessages
-          .map((m) => toCompactMessage(m, { maxBodyChars, includeReactions, downloadedPaths }))
-          .map(toThreadListMessage),
-        referenced_users: toReferencedUsers(referencedUserIds, usersById),
-      }) as Record<string, unknown>;
+      const referenced_users = toReferencedUsers(referencedUserIds, usersById);
+      const compact = messages.map((m) =>
+        toCompactMessage(m, { maxBodyChars, includeReactions, downloadedPaths }),
+      );
+      if (history) {
+        return {
+          channel_id: channelId,
+          ...pagination,
+          messages: compact.map((m) => pruneEmpty(m)),
+          ...pruneEmpty({ referenced_users }),
+        };
+      }
+      return pruneEmpty(
+        mode === "get"
+          ? { message: compact[0], thread, referenced_users }
+          : { messages: compact.map(toThreadListMessage), referenced_users },
+      ) as Record<string, unknown>;
     },
   });
 }

@@ -78,10 +78,4 @@ git push origin main --tags
 
 ### User installation
 
-Users install the binary via:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/stablyai/agent-slack/main/install.sh | sh
-```
-
-Or download directly from [GitHub Releases](https://github.com/stablyai/agent-slack/releases).
+Follow the [source build instructions](README.md#getting-started). After the first [fork release](https://github.com/chris-tng/agent-slack/releases), `sh install.sh` installs the latest binary from that release channel. Run `scripts/update-nix-sources.sh` to pin the fork's checksums for Nix.

@@ -5,13 +5,7 @@ description: "Slack CLI for agents: read URLs/threads/history/unreads/later/canv
 
 # agent-slack
 
-Use `agent-slack` from `$PATH`. If it is missing, install it with:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/stablyai/agent-slack/main/install.sh | sh
-```
-
-Fallback: `npm i -g agent-slack` (Node >= 22.5).
+Use the `chris-tng/agent-slack` build from `$PATH` or run `bun src/index.ts` from the fork checkout with dependencies installed. If missing, see [Getting started](../../README.md#getting-started). The unscoped npm package is not this fork.
 
 Run `agent-slack --help` or the relevant subcommand help before guessing a command or flag.
 If a capability named here is absent from installed help, report version skew instead of guessing. Do not self-update the CLI without explicit authorization.
